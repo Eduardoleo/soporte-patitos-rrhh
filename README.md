@@ -221,6 +221,22 @@ dotnet run --project Verification/Verification.csproj -c Release -- --verify-dem
 El detalle de cada verificación está en la [revisión técnica](docs/revision-tecnica.md)
 y en [endpoints verificados](ENDPOINTS_VERIFICADOS.md).
 
+### Integración continua
+
+`.github/workflows/verificaciones-dotnet.yml` se ejecuta en cada PR y en cada push a
+`main`, y no publica nada. Tiene cuatro trabajos:
+
+- **.NET:** compila la solución, ejecuta las verificaciones sin SQL ni secretos y
+  falla si `dotnet list package --vulnerable` encuentra paquetes vulnerables.
+- **Cliente:** `npm ci`, lint, Vitest, build y una auditoría npm que falla con
+  cualquier aviso high o critical, salvo las excepciones documentadas y con fecha
+  de vencimiento en `.github/scripts/npm-audit-gate.mjs`.
+- **Secretos:** gitleaks sobre todo el historial.
+- **Dependencias:** revisión de las dependencias nuevas de cada PR.
+
+Las verificaciones con SQL Server siguen siendo locales. Los permisos son de solo
+lectura y las acciones están fijadas por SHA.
+
 ## Capturas
 
 Tomadas en local el 19-11-2026 sobre la base demo. Todos los nombres, cédulas,

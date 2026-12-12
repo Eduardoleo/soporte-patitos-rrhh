@@ -1,3 +1,5 @@
+# Verificaciones de Soporte Patitos: .NET sin SQL ni secretos, cliente React, auditorías y secretos.
+# No publica nada. Las verificaciones con SQL Server se ejecutan solo en local.
 name: Verificaciones .NET
 
 on:
@@ -5,27 +7,113 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verificar:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: .NET (sin SQL ni secretos)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         id: dotnet
         with:
           dotnet-version: '10.0.x'
       - name: Seleccionar el SDK instalado
         run: dotnet new globaljson --sdk-version "${{ steps.dotnet.outputs.dotnet-version }}" --force
       - name: Restaurar
-        run: dotnet restore Verification/Verification.csproj
+        run: |
+          dotnet restore SoportePatitosAPI.sln
+          dotnet restore Verification/Verification.csproj
       - name: Compilar
-        run: dotnet build Verification/Verification.csproj -c Release --no-restore
+        run: |
+          dotnet build SoportePatitosAPI.sln -c Release --no-restore
+          dotnet build Verification/Verification.csproj -c Release --no-restore
       - name: Verificar sin SQL ni secretos
         run: dotnet run --project Verification/Verification.csproj -c Release --no-build
+      - name: Paquetes NuGet vulnerables (falla si hay alguno)
+        run: |
+          set -o pipefail
+          total=0
+          for target in SoportePatitosAPI.sln Verification/Verification.csproj; do
+            dotnet list "$target" package --vulnerable --include-transitive --format json > nuget.json
+            n=$(jq '[.. | objects | select(has("vulnerabilities")) | .vulnerabilities[]] | length' nuget.json)
+            jq -r '.. | objects | select(has("vulnerabilities")) | "\(.id) \(.resolvedVersion): \([.vulnerabilities[].severity] | join(", "))"' nuget.json
+            echo "$target: $n vulnerabilidades"
+            total=$((total + n))
+          done
+          test "$total" -eq 0
+
+  cliente:
+    name: Cliente React (lint, pruebas, build, auditoría)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: SoportePatitosS.A/ClientApp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: SoportePatitosS.A/ClientApp/package-lock.json
+      - name: Dependencias (lockfile exacto)
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Pruebas
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Auditoría npm (falla con high o critical no documentadas)
+        run: |
+          npm audit --json > "$RUNNER_TEMP/audit.json" || true
+          node ../../.github/scripts/npm-audit-gate.mjs "$RUNNER_TEMP/audit.json"
+
+  secretos:
+    name: Escaneo de secretos (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gitleaks (binario oficial con verificación SHA-256)
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 .
+
+  dependencias:
+    name: Revisión de dependencias del PR
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependency review (falla con high o critical nuevas)
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
